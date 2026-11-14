@@ -39,7 +39,8 @@ import org.springframework.test.web.servlet.MvcResult;
 @SpringBootTest(properties = {
         "app.refresh-token.store=redis",
         "spring.data.redis.host=localhost",
-        "spring.data.redis.port=6379"
+        "spring.data.redis.port=6379",
+        "spring.data.redis.database=15"
 })
 @AutoConfigureMockMvc
 @ActiveProfiles("test")

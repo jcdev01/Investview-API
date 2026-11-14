@@ -71,6 +71,7 @@ Variáveis esperadas (algumas com default de dev/test; não usar defaults em pro
 | `DB_PASSWORD`           | senha do banco (perfil `prod`)                   |
 | `REDIS_HOST`            | host do Redis                                    |
 | `REDIS_PORT`            | porta do Redis                                   |
+| `REDIS_PASSWORD`        | senha do Redis (usada pelo compose e pela API)   |
 | `APP_SECURITY_USERNAME` | usuário do login de dev                          |
 | `APP_SECURITY_PASSWORD` | senha do login de dev                            |
 | `APP_SECURITY_ADMIN_EMAILS` | emails de admins separados por vírgula        |
@@ -241,6 +242,7 @@ Pendente:
 - [ ] **`Dockerfile` com `SPRING_PROFILES_ACTIVE=test`** (H2 em memória, H2 console exposto, formLogin/httpBasic e admin in-memory) — **decisão (2026-11-14):** manter `test` até o projeto estar completo. O usuário fará um **deploy temporário com `test`** para testar a API junto com o front; migrar para `prod` só depois.
 - [x] **Swagger desabilitado em prod (2026-11-14):** `springdoc.api-docs.enabled=false` e `springdoc.swagger-ui.enabled=false` em `application-prod.properties`; removido o `permitAll` de Swagger do `ProdSecurityConfig`. **Atenção:** enquanto o deploy usar o profile `test` (decisão temporária), o Swagger continua habilitado.
 - [x] **Redis em uso (2026-11-14)**: `RedisRefreshTokenStore` persiste os refresh tokens (hash SHA-256 com TTL e `getAndDelete` atômico). Validado contra um Redis real do `docker-compose` com `RedisRefreshTokenStoreIntegrationTest` (login → refresh/rotação → logout). Fora de `test`, o Redis é obrigatório; no profile `test` o default é in-memory.
+- [x] **Redis com senha (2026-11-14):** `REDIS_PASSWORD` (gerada no `.env`, 64 hex) usada no `--requirepass` do compose e em `spring.data.redis.password`; healthcheck do container usa `REDISCLI_AUTH`. Validado: sem senha → `NOAUTH`, senha errada → `WRONGPASS`, senha correta → OK, e o teste de integração do refresh continua passando (49 testes).
 - [ ] **`/auth/me` provisiona o usuário duas vezes** (o `GoogleUserSyncFilter` já provisiona antes); reaproveitar o atributo `currentUser` (hoje setado e nunca lido) ou remover a duplicação.
 - [ ] **Tratamento de erros**: melhorias concluídas em 2026-11-14 (logging + 401/403 no contrato). Resta revisar logs de encoding no console Windows (acentos aparecem corrompidos na saída do Maven; não afeta o corpo JSON).
 - [ ] **Normalização de e-mail** (trim/lowercase) em criação, login e provisionamento Google, para evitar contas duplicadas e falhas por caixa.
@@ -271,7 +273,11 @@ Pendente:
   `docs/AI_CONTEXT.md` como memória viva, atualizada automaticamente a cada
   tarefa relevante.
 - **Infra local:** PostgreSQL 17 e Redis 7 via `docker-compose.yml`, com volumes
-  nomeados e healthchecks. Credenciais padrão de dev sobrescrevíveis por env.
+  nomeados e healthchecks. **Redis com autenticação (2026-11-14):** `--requirepass`
+  vindo de `REDIS_PASSWORD` (gerada aleatoriamente no `.env`, não versionada) e a
+  API conecta com `spring.data.redis.password=${REDIS_PASSWORD:}`. O healthcheck
+  usa `REDISCLI_AUTH` para autenticar. Em deploy que use Redis, definir
+  `REDIS_PASSWORD` no ambiente.. Credenciais padrão de dev sobrescrevíveis por env.
 - **Ambientes por profile:** `application.properties` guarda o comum e ativa
   `test` por padrão (`SPRING_PROFILES_ACTIVE`). `application-test.properties` usa
   H2 em memória + console; `application-prod.properties` usa o Postgres principal
@@ -607,6 +613,13 @@ Pendente:
   rotaciona (chave antiga removida, nova criada, reuso do antigo → 401) e que o
   logout remove a chave (novo refresh → 401). Sem Redis, o teste é pulado. Suíte
   completa: **49 testes** passando (1 novo).
+- **Senha no Redis (2026-11-14):** gerada `REDIS_PASSWORD` (64 hex) e gravada no
+  `.env` (ignorado pelo Git), sem expor o valor em logs/docs. O `docker-compose`
+  passou a subir o Redis com `--requirepass ${REDIS_PASSWORD}` e
+  `REDISCLI_AUTH` para o healthcheck; a API lê
+  `spring.data.redis.password=${REDIS_PASSWORD:}`. Validado sem auth → `NOAUTH`,
+  senha errada → `WRONGPASS`, correta → OK; a suíte segue com **49 testes**
+  passando.
 
 ### 2026-11-12
 - **`.env` local atualizado** (a pedido): adicionados `APP_JWT_SECRET` (gerado

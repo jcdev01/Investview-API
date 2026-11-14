@@ -108,6 +108,7 @@ As rotas do Swagger são públicas; as demais exigem autenticação.
 | `DB_PASSWORD`           | `investview`                                    |
 | `REDIS_HOST`            | `localhost`                                     |
 | `REDIS_PORT`            | `6379`                                          |
+| `REDIS_PASSWORD`        | definida no `.env` (obrigatória com o compose)  |
 | `APP_SECURITY_USERNAME` | `admin`                                         |
 | `APP_SECURITY_PASSWORD` | `admin`                                         |
 | `POSTGRES_DB`           | `investview`                                    |

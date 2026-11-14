@@ -49,7 +49,7 @@ A aplicação sobe em `http://localhost:8080`.
 A conexão com banco e Redis é configurada em
 `src/main/resources/application.properties` e pode ser sobrescrita por
 variáveis de ambiente (`DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `REDIS_HOST`,
-`REDIS_PORT`).
+`REDIS_PORT`, `REDIS_PASSWORD`).
 
 ## Documentação da API
 
