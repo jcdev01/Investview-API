@@ -1,6 +1,5 @@
 package jairo.investviewapi.service;
 
-import jairo.investviewapi.dto.PasswordResetRequest;
 import jairo.investviewapi.dto.UserCreateRequest;
 import jairo.investviewapi.dto.UserResponse;
 import jairo.investviewapi.dto.UserUpdateRequest;
@@ -64,15 +63,6 @@ public class UserService {
     @Transactional
     public void delete(Long id) {
         userRepository.delete(getUser(id));
-    }
-
-    @Transactional
-    public void resetPassword(PasswordResetRequest request) {
-        var user = userRepository.findByEmail(request.email())
-                .orElseThrow(() -> new ResourceNotFoundException("Usuário não encontrado com o e-mail informado."));
-
-        user.setPassword(passwordEncoder.encode(request.newPassword()));
-        userRepository.save(user);
     }
 
     private User getUser(Long id) {

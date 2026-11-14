@@ -80,7 +80,10 @@ Variáveis esperadas (algumas com default de dev/test; não usar defaults em pro
 | `APP_OAUTH_GOOGLE_JWK_SET_URI` | JWK Set URI do Google (`https://www.googleapis.com/oauth2/v3/certs`) |
 | `APP_JWT_SECRET` | segredo HMAC do JWT local (obrigatório em `prod`) |
 | `APP_JWT_ISSUER` | issuer do JWT local (default `investview-api`) |
-| `APP_JWT_TTL` | TTL do JWT local (default `PT1H`) |
+| `APP_JWT_AUDIENCE` | audience do JWT local (default `investview-api`) |
+| `APP_JWT_TTL` | TTL do access token local (default `PT1H`) |
+| `APP_JWT_REFRESH_TTL` | TTL do refresh token (default `P7D`) |
+| `APP_REFRESH_TOKEN_STORE` | storage do refresh token: `redis` (default) ou `memory` |
 | `APP_CORS_ALLOWED_ORIGINS` | origens permitidas no CORS (separadas por vírgula) |
 
 O Docker Compose carrega `.env` automaticamente. O Spring Boot lê o `.env` via
@@ -95,18 +98,21 @@ src/main/java/jairo/investviewapi/
 │   ├── SecurityConfig.java         -> beans comuns (PasswordEncoder, JwtDecoder, CORS)
 │   ├── DevSecurityConfig.java      -> chain dev/test (form login + Basic + JWT)
 │   └── ProdSecurityConfig.java     -> chain prod (somente JWT resource server)
-├── security/GoogleUserSyncFilter.java -> provisiona User (JIT) a partir do JWT do Google
+├── security/GoogleUserSyncFilter.java -> JIT para Google; para token local só busca no banco (401 se excluído)
 ├── security/CurrentUserProvider.java -> resolve o User do JWT e exige que seja o dono do recurso
 ├── security/UserDetailsServiceImpl.java -> UserDetailsService que busca o User por email (login local)
+├── security/RestAuthenticationEntryPoint.java -> 401 do filter chain no contrato ErrorResponse
+├── security/RestAccessDeniedHandler.java -> 403 do filter chain no contrato ErrorResponse
 ├── controller/
-│   ├── AuthController.java         -> /auth/me (Google), /auth/login (local) e /auth/forgot-password
+│   ├── AuthController.java         -> /auth/me (Google) e /auth/login (local)
 │   ├── UserController.java         -> CRUD REST de usuário (/users)
 │   ├── FavoriteController.java     -> favoritos por usuário (Swagger documentado)
 │   ├── PortfolioController.java    -> carteira do usuário (/users/{userId}/portfolio)
 │   └── GraphController.java        -> endpoints /graph (Swagger documentado)
 ├── dto/
 │   ├── LoginRequest.java           -> record de entrada do login local (email, password)
-│   ├── PasswordResetRequest.java   -> record de entrada do reset de senha (email, newPassword)
+│   ├── RefreshTokenRequest.java    -> record de entrada do refresh/logout (refreshToken) + validação
+│   ├── TokenResponse.java          -> access token + refresh token + expirações
 │   ├── UserCreateRequest.java      -> record de entrada (create) + validação
 │   ├── UserUpdateRequest.java      -> record de entrada (update) + validação
 │   ├── UserResponse.java           -> record de saída (sem senha)
@@ -145,6 +151,11 @@ src/main/java/jairo/investviewapi/
 └── service/
     ├── UserService.java            -> CRUD de usuário + hash de senha
     ├── GoogleUserService.java      -> provisiona/vincula usuário do Google por email
+    ├── TokenService.java           -> emite access token (JWT), orquestra refresh e logout
+    ├── RefreshTokenService.java    -> gera/hasheia/consome/revoga refresh tokens
+    ├── RefreshTokenStore.java      -> interface do storage de refresh tokens
+    ├── RedisRefreshTokenStore.java -> implementação Redis (default fora de test)
+    ├── InMemoryRefreshTokenStore.java -> implementação em memória (profile test)
     ├── GraphService.java           -> monta o grafo a partir dos favoritos (agregados, sem expor usuários)
     ├── FavoriteService.java        -> adicionar/listar/remover favoritos
     └── PortfolioService.java       -> carteira: get/rename + adicionar/listar/atualizar/remover cotas
@@ -153,6 +164,8 @@ src/test/java/jairo/investviewapi/
 ├── InvestviewApiApplicationTests.java -> teste de contexto
 ├── controller/
 │   ├── AuthControllerTest.java        -> testes de login Google via MockMvc + jwt()
+│   ├── LocalLoginTest.java            -> testes do login local (JWT próprio)
+│   ├── ErrorResponseContractTest.java -> contrato de erro 400/401/403/404
 │   ├── OwnerAuthorizationTest.java    -> testes de IDOR e RBAC (USER vs ADMIN)
 │   └── PortfolioControllerTest.java   -> testes da carteira (CRUD de cotas, upsert, 400/401/403/404)
 └── graph/
@@ -212,30 +225,33 @@ Pronto:
 - [x] Favoritos: `FavoriteController` usa `requireOwnerOrAdmin`, alinhando com as security chains (que permitem `USER` e `ADMIN` em `/users/*/favorites/**`). Dono acessa os próprios favoritos; `ADMIN` pode acessar/gerenciar favoritos de qualquer usuário.
 - [x] Grafo global de ativos por coocorrência de favoritos (Ideia 1): `GET /graph` (nós/arestas/pesos), `GET /graph/assets/{symbol}/neighbors` (peso desc), `GET /graph/path?from=SYMBOL&to=SYMBOL` (BFS) e `GET /graph/components` (componentes conexos). Pacote `graph` (`Graph`, `AdjacencyListGraph`, `GraphService`, `GraphController`) + projeção `FavoriteView` no `FavoriteRepository` (sem N+1). Sem mudança de schema e sem dependências novas. `GraphControllerTest` com 10 testes; suíte completa com 20 testes passando.
 - [x] Carteira do usuário (simulação): `Portfolio` 1:1 `User` (default "Minha carteira") e `PortfolioItem` (`symbol`, `name`, `quantity` `BigDecimal` 19,8) com unique `(portfolio_id, symbol)`. Endpoints `/users/{userId}/portfolio` (GET/PUT) e `/items` (GET/POST/PUT/DELETE). `POST /items` soma a quantidade quando a cota já existe; `PUT` define a quantidade absoluta. Rotas liberadas para `USER`/`ADMIN` via `requireOwnerOrAdmin`. Sem cálculo de valor/cotação no backend. `PortfolioControllerTest` com 12 testes; suíte completa com 33 testes passando.
-- [x] Login local por e-mail/senha (`POST /auth/login`) e recuperação/definição de senha (`POST /auth/forgot-password`): criados `LoginRequest`, `PasswordResetRequest`, `UserDetailsServiceImpl` (mapeia o `User` para `org.springframework.security.core.userdetails.User`, com `@Primary`), `UserService.resetPassword` e `AuthenticationManager` explícito em `SecurityConfig` (ver Decisões). `/auth/login` e `/auth/forgot-password` liberados nas chains dev/prod; `AuthenticationException` mapeada para 401. `LocalLoginTest` com 3 testes (login OK, senha errada 401, email inexistente 401); suíte completa com 36 testes passando.
+- [x] Login local por e-mail/senha (`POST /auth/login`): criados `LoginRequest`, `UserDetailsServiceImpl` (mapeia o `User` para `org.springframework.security.core.userdetails.User`, com `@Primary`), `TokenService` e `AuthenticationManager` explícito em `SecurityConfig` (ver Decisões). `/auth/login` liberado nas chains dev/prod; `AuthenticationException` mapeada para 401. `LocalLoginTest` com 3 testes (login OK, senha errada 401, email inexistente 401); suíte completa com 36 testes passando.
+- [x] **Rota de troca de senha removida (2026-11-14):** `POST /auth/forgot-password`, `PasswordResetRequest` e `UserService.resetPassword` foram eliminados a pedido do usuário (não será mais necessária). `permitAll` ajustado para apenas `/auth/login` nas chains dev/prod.
 - [x] **Login local agora emite JWT próprio** (`TokenResponse` com `token`/`tokenType`/`expiresIn`): `TokenService` assina HMAC-SHA256 (`NimbusJwtEncoder`, segredo `app.jwt.secret`, TTL `app.jwt.ttl`, issuer `app.jwt.issuer`) com claims `email`, `email_verified`, `name` e `role` (sem `sub`, para o `GoogleUserSyncFilter` não gravar `googleSub`). O `JwtDecoder` roteia pelo `iss` (local vs Google) e o token local funciona como Bearer nas rotas protegidas. `LocalLoginTest` valida login + `/auth/me` + `/users/{id}/favorites` com o token; 36 testes passando.
 - [x] Corrigido o `StackOverflowError` no `/auth/login`: o bean `AuthenticationManager` usava `AuthenticationConfiguration.getAuthenticationManager()` e, como há dois `UserDetailsService` (`UserDetailsServiceImpl` + `InMemoryUserDetailsManager`), caía num bean lazy autorreferente. Agora o manager é um `ProviderManager` construído com um `DaoAuthenticationProvider` por `UserDetailsService` existente.
+- [x] **Exceptions melhoradas e contrato de erro unificado (2026-11-14):** criados `RestAuthenticationEntryPoint` (401) e `RestAccessDeniedHandler` (403) para o filter chain responder `ErrorResponse` (antes devolvia HTML/basic); ambos serializam com o `ObjectMapper` do Jackson 3 (`tools.jackson.databind`) e foram ligados via `.exceptionHandling(...)` em `DevSecurityConfig` e `ProdSecurityConfig`. `GlobalExceptionHandler` ganhou logger SLF4J: `handleGeneric` registra `log.error` com stack trace; `AuthenticationException` loga warn e retorna "Credenciais inválidas" para `BadCredentialsException`; `handleExceptionInternal` não vaza mensagem em 5xx. Novo `ErrorResponseContractTest` com 4 testes (401/403/400/404). Suíte completa com **40 testes** passando.
+- [x] **Riscos críticos do JWT local resolvidos (2026-11-14):** (1) token local de usuário excluído agora retorna 401 — o `GoogleUserSyncFilter` usa `iss` para distinguir local de Google e, no caso local, apenas busca o usuário no banco (sem JIT/recriação); Google continua com provisionamento JIT; (2) login local de conta sem senha (usuário só-Google) retorna 401 sem cair no `BCrypt`; (3) JWT local ganhou claim `aud` (`app.jwt.audience`/`APP_JWT_AUDIENCE`, default `investview-api`) e o decoder local valida audience. Tokens locais antigos (sem `aud`) passam a ser rejeitados. `LocalLoginTest` com 6 testes; suíte completa com **43 testes** passando.
+- [x] **Swagger desabilitado no profile `prod` (2026-11-14):** propriedades do SpringDoc desligadas em `application-prod.properties` e `permitAll` removido do `ProdSecurityConfig`. O deploy temporário em `test` continua com Swagger habilitado (útil para testar com o front).
+- [x] **Access + refresh tokens (2026-11-14):** `POST /auth/login` agora devolve `{token, tokenType, expiresIn, refreshToken, refreshExpiresIn}`. Criados `POST /auth/refresh` (consome o refresh e emite novo par, com rotação — o antigo é invalidado) e `POST /auth/logout` (revoga o refresh, 204). Refresh é opaco (32 bytes aleatórios), só o hash SHA-256 vai para o storage. Storage: Redis (`StringRedisTemplate`, TTL nativo, `getAndDelete` atômico) por padrão; em `test`, in-memory (`app.refresh-token.store=memory`), configurável por `APP_REFRESH_TOKEN_STORE`. Refresh de usuário excluído retorna 401. `LocalLoginTest` com 11 testes; suíte completa com **48 testes** passando.
 
 Pendente:
 
-- [ ] **Segurança do `/auth/forgot-password`:** hoje é público e troca a senha apenas informando o e-mail (qualquer um redefine a senha de qualquer usuário). Exigir token de reset por e-mail ou autenticação.
-- [ ] **JWT local**: `APP_JWT_SECRET` é obrigatório em prod (sem default) e não há refresh token (TTL padrão de 1h); avaliar rotação de segredo e fluxo de refresh se necessário.
-- [ ] Testes de integração para `/auth/forgot-password`.
+- [ ] **JWT local**: access + refresh implementados em 2026-11-14 (rotação, logout/revogação e storage Redis). Resta avaliar rotação de `APP_JWT_SECRET` (múltiplos segredos/`kid`) e rate limiting em `/auth/login` e `/auth/refresh`.
 - [ ] Avaliar/eliminar o aviso `Found 2 UserDetailsService beans ...` (inofensivo: o manager foi construído explicitamente, mas o auto-config do Spring Security avisa). Opções: remover o `InMemoryUserDetailsManager` de dev ou unificar a estratégia de usuários.
-- [ ] **`Dockerfile` com `SPRING_PROFILES_ACTIVE=test`** (H2 em memória, H2 console exposto, formLogin/httpBasic e admin in-memory) — revisar antes de deploy de produção.
-- [ ] **Swagger público em prod** (`/swagger-ui.html`, `/swagger-ui/**`, `/v3/api-docs/**` com `permitAll`); restringir ou desabilitar em produção.
-- [ ] **Redis sem uso**: dependência no `pom.xml` e `spring.data.redis.*` no properties não são utilizados; remover ou implementar o cache do grafo.
+- [ ] **`Dockerfile` com `SPRING_PROFILES_ACTIVE=test`** (H2 em memória, H2 console exposto, formLogin/httpBasic e admin in-memory) — **decisão (2026-11-14):** manter `test` até o projeto estar completo. O usuário fará um **deploy temporário com `test`** para testar a API junto com o front; migrar para `prod` só depois.
+- [x] **Swagger desabilitado em prod (2026-11-14):** `springdoc.api-docs.enabled=false` e `springdoc.swagger-ui.enabled=false` em `application-prod.properties`; removido o `permitAll` de Swagger do `ProdSecurityConfig`. **Atenção:** enquanto o deploy usar o profile `test` (decisão temporária), o Swagger continua habilitado.
+- [x] **Redis em uso (2026-11-14)**: `RedisRefreshTokenStore` persiste os refresh tokens (hash SHA-256 com TTL e `getAndDelete` atômico). Validado contra um Redis real do `docker-compose` com `RedisRefreshTokenStoreIntegrationTest` (login → refresh/rotação → logout). Fora de `test`, o Redis é obrigatório; no profile `test` o default é in-memory.
 - [ ] **`/auth/me` provisiona o usuário duas vezes** (o `GoogleUserSyncFilter` já provisiona antes); reaproveitar o atributo `currentUser` (hoje setado e nunca lido) ou remover a duplicação.
-- [ ] **Tratamento de erros**: `handleGeneric` não loga a exceção; 401/403 gerados pelo filter chain não seguem o contrato `ErrorResponse`.
+- [ ] **Tratamento de erros**: melhorias concluídas em 2026-11-14 (logging + 401/403 no contrato). Resta revisar logs de encoding no console Windows (acentos aparecem corrompidos na saída do Maven; não afeta o corpo JSON).
 - [ ] **Normalização de e-mail** (trim/lowercase) em criação, login e provisionamento Google, para evitar contas duplicadas e falhas por caixa.
-- [ ] **CORS**: `APP_CORS_ALLOWED_ORIGINS` vazio bloqueia todas as origens; validar configuração por ambiente.
+- [x] **CORS** (resolvido 2026-11-14): `APP_CORS_ALLOWED_ORIGINS` já libera a porta do Vite e o front principal no `.env`; sem pendência.
 - [ ] **Concorrência na carteira**: `getOrCreatePortfolio` e `addItem` fazem check-then-act (corrida pode gerar 409/500); considerar upsert/tratamento de conflito.
 - [ ] **Exclusão de usuário**: `User` não mapeia `Portfolio`; a remoção depende do cascade do banco (`@OnDelete`) — validar/testar exclusão de usuário com carteira.
 - [ ] Atualizar docs desatualizados: rota antiga do grafo (`/graph/assets/{type}/{symbol}/neighbors`), `README.md` e `ONBOARDING.md`.
 - [ ] Cache do grafo no Redis (hoje o grafo é recalculado em memória a cada request)
 - [ ] Entidade `Favorite` evoluir com campos de negócio (se necessário)
-- [ ] Migrations (Flyway/Liquibase) e remoção de `ddl-auto=update`
-- [ ] Testes de integração dos demais endpoints (`/users`, favoritos) e do fluxo com token real
+- [x] **Migrations** (decidido 2026-11-14): não usar Flyway/Liquibase; o schema continua com `ddl-auto=update`.
+- [ ] Testes de integração dos demais endpoints (`/users`, favoritos); o fluxo de refresh com Redis real já está coberto por `RedisRefreshTokenStoreIntegrationTest`.
 
 ## Git
 
@@ -357,7 +373,21 @@ Pendente:
   `@Validated` em parâmetros). Importante: não se deve ter `@ExceptionHandler`
   duplicado para tipos já cobertos pelo `ResponseEntityExceptionHandler` (gera
   mapeamento ambíguo); nesses casos, sobrescrever o método `handleXxx`.
-  Em Spring Framework 7 a anotação de nulidade é `org.jspecify.annotations.Nullable`.
+     Em Spring Framework 7 a anotação de nulidade é `org.jspecify.annotations.Nullable`.
+- **Erros do filter chain:** 401/403 gerados antes do MVC não passam pelo
+  `@RestControllerAdvice`; por isso `RestAuthenticationEntryPoint` e
+  `RestAccessDeniedHandler` montam o `ErrorResponse` diretamente e são ligados em
+  `.exceptionHandling(...)` nas duas chains. **Jackson:** no Spring Boot 4 o
+  auto-config é Jackson 3 (`tools.jackson.databind.ObjectMapper`); o Jackson 2
+  (`com.fasterxml`) só existe transitivamente via SpringDoc e **não** é bean —
+  injetar `com.fasterxml...ObjectMapper` causa falha de contexto.
+- **Decisões de deploy (2026-11-14, preferência do usuário):** o `Dockerfile`
+  continua com `SPRING_PROFILES_ACTIVE=test` até o projeto estar completo; haverá um
+  **deploy temporário com `test`** para testar a API junto com o front; Swagger fica
+  **desabilitado no profile `prod`** (propriedades do SpringDoc + remoção do
+  `permitAll`), mas continua ativo no `test`; CORS já está configurado no `.env`
+  (Vite + front principal); **não** serão usadas migrations (Flyway/Liquibase) —
+  schema via `ddl-auto=update`.
 - **Autenticação com Google (Resource Server):** adotado OAuth2 Resource Server com
   JWT (o front faz login no Google e envia `Authorization: Bearer <id_token>`).
   A API não usa sessão/cookie em produção (`SessionCreationPolicy.STATELESS`).
@@ -371,6 +401,9 @@ Pendente:
   busca o `User` por email, cria se não existir (senha nula) e grava o `google_sub`.
   Isso mantém o vínculo com favoritos (FK `user_id`). `User.password` passou a ser
   nullable e foi adicionado `google_sub` (único, nullable).
+  **Atualização (2026-11-14):** o JIT vale apenas para token **Google**. Se o `iss`
+  for o local (`app.jwt.issuer`), o filtro só busca o usuário existente e responde
+  401 se ele foi excluído — evitando que um token local recrie a conta.
   **Correção (2026-11-09):** `provision` é atômico contra corrida de INSERT
   concorrente — executa via `TransactionTemplate` e, se violar o unique de email,
   refaz a busca em transação nova (padrão insert-then-reselect).
@@ -431,11 +464,12 @@ Pendente:
   grafo. Rotas do grafo simplificadas para `/graph/assets/{symbol}/neighbors` e
   `/graph/path?from=SYMBOL&to=SYMBOL`. Em bancos existentes, remover a coluna
   `type` manualmente (o `ddl-auto=update` não dropa colunas).
-- **Login local e reset de senha (2026-11-12):** `AuthController` passou a expor
-  `POST /auth/login` (valida credenciais via `AuthenticationManager` e emite um
-  JWT próprio) e `POST /auth/forgot-password` (chama `UserService.resetPassword`,
-  que busca por e-mail e regrava a senha com BCrypt, retornando 204). Criados
-  `LoginRequest`, `PasswordResetRequest` e `UserDetailsServiceImpl`. O
+- **Login local (2026-11-12) e remoção do reset de senha (2026-11-14):**
+  `AuthController` expõe `POST /auth/login` (valida credenciais via
+  `AuthenticationManager` e emite um JWT próprio). A rota `POST /auth/forgot-password`
+  (que trocava a senha apenas com o e-mail, sem token de reset) foi **removida** a
+  pedido do usuário, junto com `PasswordResetRequest`, `UserService.resetPassword`
+  e o `permitAll` correspondente. Criados `LoginRequest` e `UserDetailsServiceImpl`. O
   `UserDetailsServiceImpl` (`@Primary`) busca o `User` por e-mail e o mapeia para
   `org.springframework.security.core.userdetails.User` (com `roles(role.name())`),
   evitando acoplar a entidade ao Spring Security.
@@ -446,17 +480,26 @@ Pendente:
   chamava a si mesmo em `authenticate` (recursão). O manager agora é um
   `ProviderManager` montado no `SecurityConfig` com um `DaoAuthenticationProvider`
   por `UserDetailsService` (`ObjectProvider<UserDetailsService>`), permitindo tanto
-  usuários do banco quanto o admin em memória de dev. `/auth/login` e
-  `/auth/forgot-password` foram liberados nas chains (`permitAll`) e
-  `AuthenticationException` passou a retornar 401 pelo `GlobalExceptionHandler`.
+  usuários do banco quanto o admin em memória de dev. Apenas `/auth/login` fica
+  liberado nas chains (`permitAll`) e `AuthenticationException` passou a retornar
+  401 pelo `GlobalExceptionHandler`.
   **JWT local (2026-11-12):** em vez de sessão/cookie, o login local emite um JWT
   HMAC-SHA256 (`TokenService` + `NimbusJwtEncoder`), mantendo o padrão Bearer e o
   prod stateless. O `JwtDecoder` inspeciona o `iss` e delega para o decoder local
-  ou o do Google. Claims: `email`, `email_verified`, `name` e `role`; sem `sub`
-  para não confundir o `GoogleUserSyncFilter` (que grava `googleSub`). Config:
-  `app.jwt.secret` (obrigatório em prod via `APP_JWT_SECRET`), `app.jwt.issuer` e
-  `app.jwt.ttl` (default `PT1H`). Pendente: `/auth/forgot-password` ainda permite
-  trocar a senha apenas com o e-mail (inseguro) e não há refresh token.
+  ou o do Google. Claims: `email`, `email_verified`, `name`, `role` e `aud`; sem
+  `sub` para não confundir o `GoogleUserSyncFilter` (que grava `googleSub`). Config:
+  `app.jwt.secret` (obrigatório em prod via `APP_JWT_SECRET`), `app.jwt.issuer`,
+  `app.jwt.audience` (`APP_JWT_AUDIENCE`, default `investview-api`) e `app.jwt.ttl`
+  (default `PT1H`); o decoder local valida issuer **e** audience. Usuário sem senha
+  não autentica no login local (401, sem chamar BCrypt).
+  **Refresh token (2026-11-14):** o login emite também um refresh opaco (32 bytes,
+  Base64 URL-safe) com TTL `app.jwt.refresh-ttl` (default `P7D`); só o hash SHA-256
+  é persistido. `POST /auth/refresh` consome o refresh de forma atômica (rotação: o
+  antigo é invalidado), valida se o usuário ainda existe e emite novo access +
+  refresh. `POST /auth/logout` revoga o refresh (204). Storage padrão Redis
+  (`app.refresh-token.store=redis`, `APP_REFRESH_TOKEN_STORE`), com in-memory no
+  profile `test` (`memory`). O access token continua stateless e não é revogado
+  individualmente — a mitigação é o TTL curto; refresh de usuário excluído → 401.
   O fluxo de autenticação principal continua sendo Google OAuth2 (Bearer JWT).
 
 ## Observações do ambiente
@@ -487,6 +530,83 @@ Pendente:
   por isso foi criada a `SecurityConfig` com credenciais fixas de dev.
 
 ## Histórico de conversas
+
+### 2026-11-14
+- **Releitura completa do projeto e do contexto** a pedido do usuário (pom,
+  properties test/prod, configurações de segurança, entidades, repositórios,
+  DTOs, services, controllers, pacote `graph` e os 7 arquivos de teste). Working
+  tree limpo em `main` (último commit `3b57a09`). Suíte com 36 testes.
+- **Removida a rota de troca de senha** (`POST /auth/forgot-password`) a pedido do
+  usuário, por não ser mais necessária. Alterações: removido o endpoint de
+  `AuthController` (e a dependência `UserService`, que ficou sem uso); removido o
+  record `PasswordResetRequest`; removido `UserService.resetPassword`; ajustado o
+  `permitAll` para apenas `/auth/login` em `DevSecurityConfig` e
+  `ProdSecurityConfig`. Validado com `cmd.exe /c mvnw.cmd test`: **36 testes
+  passando**. Observação: `docs/RELATORIO_BASE.md` ainda cita a rota removida
+  (documento histórico, não atualizado).
+- **Pendências de revisão levantadas** (a resolver nas próximas etapas):
+  refresh token/rotação de `APP_JWT_SECRET`; Redis sem uso; Swagger público em
+  prod; H2 exposto no profile `test`; `/auth/me` provisiona o usuário duas vezes;
+  `handleGeneric` não loga exceção; 401/403 do filter chain não seguem
+  `ErrorResponse`; normalização de e-mail; CORS vazio bloqueia origens; corridas em
+  `getOrCreatePortfolio`/`addItem`; exclusão de usuário com carteira; falta de
+  Flyway; docs `README`/`ONBOARDING` desatualizados; aviso de 2
+  `UserDetailsService`.
+- **Exceptions melhoradas** (segunda etapa): criados `RestAuthenticationEntryPoint`
+  (401) e `RestAccessDeniedHandler` (403) para o filter chain devolver
+  `ErrorResponse`, ligados em `DevSecurityConfig` e `ProdSecurityConfig`;
+  `GlobalExceptionHandler` agora loga (`log.error` com stack trace no genérico e
+  warn nos demais), retorna "Credenciais inválidas" para `BadCredentialsException`
+  e não vaza mensagem em 5xx. Inicialmente os handlers injetavam
+  `com.fasterxml.jackson.databind.ObjectMapper`, o que quebrou o contexto: no Boot
+  4 o bean auto-configurado é o Jackson 3 (`tools.jackson.databind`), confirmado via
+  `dependency:tree` (`tools.jackson.core:jackson-databind:3.1.7`); imports
+  corrigidos. Novo `ErrorResponseContractTest` (4 testes). Suíte completa com **40
+  testes** passando.
+- **Decisões de deploy registradas** (a pedido do usuário): Docker mantém profile
+  `test` até o fim do projeto; Swagger será removido depois; CORS já cobre Vite +
+  front principal no `.env`; migrations não serão usadas. Contexto atualizado.
+- **JWT local explicado** (sem alteração de código): detalhado o fluxo de emissão
+  (`POST /auth/login` → `AuthenticationManager` → `TokenService`), claims
+  (`iss`/`iat`/`exp`/`email`/`email_verified`/`name`/`role`, sem `sub`), HS256 com
+  `app.jwt.secret` (mín. 32 bytes), TTL `PT1H`, roteamento do `JwtDecoder` por
+  `iss` e limitações (sem refresh/revogação/rotação, logout só no cliente, token
+  sobrevive à exclusão do usuário até expirar).
+- **Riscos críticos do JWT local resolvidos** (escopo escolhido pelo usuário:
+  "críticos rápidos"; storage de revogação/refresh definido como Redis para depois):
+  `GoogleUserSyncFilter` distingue token local pelo `iss`, busca o usuário no banco
+  em vez de provisionar e retorna 401 se ele não existe (fim da recriação de conta
+  excluída); `UserDetailsServiceImpl` rejeita usuário sem senha antes do BCrypt;
+  `TokenService` emite `aud` (`app.jwt.audience`, default `investview-api`) e o
+  decoder local valida a audience. Config nova: `APP_JWT_AUDIENCE`. Tokens locais
+  antigos sem `aud` são invalidados. `LocalLoginTest` ganhou 3 testes (sem senha,
+  usuário excluído, audience errada): **43 testes** passando via `mvnw.cmd test`.
+- **Swagger desabilitado em prod** (a pedido do usuário): em
+  `application-prod.properties`, `springdoc.api-docs.enabled=false` e
+  `springdoc.swagger-ui.enabled=false`; no `ProdSecurityConfig` foi removido o
+  `permitAll` de `/swagger-ui.html`, `/swagger-ui/**` e `/v3/api-docs/**`. O usuário
+  vai subir temporariamente com o profile `test` para integrar com o front; nesse
+  caso o Swagger permanece disponível. Suíte segue com **43 testes** passando.
+- **Access + refresh tokens implementados** (a pedido do usuário): `TokenResponse`
+  ganhou `refreshToken`/`refreshExpiresIn` (o campo `token` continua sendo o access
+  token, sem quebrar o front). `TokenService` agora orquestra `issue`, `refresh` e
+  `logout`; `RefreshTokenService` gera tokens opacos de 32 bytes e persiste apenas
+  o hash SHA-256; `RefreshTokenStore` tem impl Redis (default, `getAndDelete` para
+  rotação atômica) e in-memory (test). Novos endpoints públicos `/auth/refresh` e
+  `/auth/logout`; refresh de usuário excluído → 401. Novas configs:
+  `APP_JWT_REFRESH_TTL` (default `P7D`) e `APP_REFRESH_TOKEN_STORE`
+  (`redis` default, `memory` em test). 5 testes novos em `LocalLoginTest`
+  (refresh+rotação, token inválido, validação, logout, usuário excluído):
+  **48 testes** passando via `mvnw.cmd test`.
+- **Redis validado de ponta a ponta (2026-11-14):** o Redis do `docker-compose` já
+  estava no ar (`investview-redis`, porta 6379); criado
+  `RedisRefreshTokenStoreIntegrationTest` (`@SpringBootTest` com
+  `app.refresh-token.store=redis` + MockMvc, condicional via `@EnabledIf` quando o
+  Redis está acessível em `localhost:6379`). O teste confirma que o login grava
+  somente o hash no Redis, que `/auth/me` aceita o access token, que o refresh
+  rotaciona (chave antiga removida, nova criada, reuso do antigo → 401) e que o
+  logout remove a chave (novo refresh → 401). Sem Redis, o teste é pulado. Suíte
+  completa: **49 testes** passando (1 novo).
 
 ### 2026-11-12
 - **`.env` local atualizado** (a pedido): adicionados `APP_JWT_SECRET` (gerado
@@ -924,7 +1044,8 @@ Pendente:
 5. ~~Documentar `UserController` e `AuthController` no Swagger.~~
    **Concluído em 2026-11-09:** todos os controllers (`AuthController`, `UserController`,
    `FavoriteController`) documentados com `@Tag`, `@Operation` e `@ApiResponse`.
-6. Avaliar Flyway/Liquibase e remover `ddl-auto=update` antes de produção.
+6. ~~Avaliar Flyway/Liquibase e remover `ddl-auto=update` antes de produção.~~
+   **Decidido em 2026-11-14:** não usar migrations; manter `ddl-auto=update`.
 7. Implementar cache Redis de favoritos/usuário (quando fizer sentido); incluir o grafo
    (`/graph/**`) como candidato ao cache, já que hoje é recalculado a cada request.
 8. ~~Implementar o grafo global de ativos por coocorrência de favoritos (Ideia 1),
@@ -935,10 +1056,23 @@ Pendente:
    `docs/FRONT_TEST_PROMPT.md` e prompt curto em
    `docs/FRONT_TEST_CARTEIRA_PROMPT.md` (2026-11-12).
 10. Login local: **feito** o fix do `StackOverflowError`, o mapeamento
-    `User` → `UserDetails`, o `AuthenticationManager` explícito, o `permitAll` das
-    rotas, os testes de `/auth/login` e a **emissão de JWT próprio** (Bearer,
-    HMAC-SHA256, roteamento por `iss`) — 36 testes passando em 2026-11-12. Resta:
-    proteger o `/auth/forgot-password` (token de reset), testar o forgot-password,
-    definir refresh token/rotação de `APP_JWT_SECRET` se necessário e, se desejado,
-    remover o `InMemoryUserDetailsManager` de dev para eliminar o aviso de 2
-    `UserDetailsService`.
+    `User` → `UserDetails`, o `AuthenticationManager` explícito, o `permitAll` de
+    `/auth/login`, os testes de `/auth/login` e a **emissão de JWT próprio** (Bearer,
+    HMAC-SHA256, roteamento por `iss`) — 36 testes passando em 2026-11-12.
+    `/auth/forgot-password` foi **removido em 2026-11-14** (não será mais necessário).
+    Resta: definir refresh token/rotação de `APP_JWT_SECRET` se necessário e, se
+    desejado, remover o `InMemoryUserDetailsManager` de dev para eliminar o aviso de
+    2 `UserDetailsService`.
+11. Tratamento de exceções: **concluído em 2026-11-14** (logging no
+    `GlobalExceptionHandler`, 401/403 do filter chain no contrato `ErrorResponse`,
+    Jackson 3 nos handlers e `ErrorResponseContractTest`) — 40 testes passando.
+12. Riscos críticos do JWT local: **concluídos em 2026-11-14** (sem recriação de
+    usuário excluído, login sem senha bloqueado, `aud` validado) — 43 testes
+    passando.
+13. Access + refresh tokens: **concluídos em 2026-11-14** (rotação, logout,
+    revogação e storage Redis/in-memory); validação com Redis real via
+    `RedisRefreshTokenStoreIntegrationTest` — **49 testes** passando. Próximos:
+    rotação de
+    `APP_JWT_SECRET` (múltiplos segredos/`kid`), rate limiting em `/auth/login` e
+    `/auth/refresh`, e as pendências funcionais (normalização de e-mail,
+    concorrência na carteira, aviso de 2 `UserDetailsService`).

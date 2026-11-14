@@ -1,6 +1,9 @@
 package jairo.investviewapi.config;
 
+import jairo.investviewapi.repository.UserRepository;
 import jairo.investviewapi.security.GoogleUserSyncFilter;
+import jairo.investviewapi.security.RestAccessDeniedHandler;
+import jairo.investviewapi.security.RestAuthenticationEntryPoint;
 import jairo.investviewapi.service.GoogleUserService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
@@ -23,13 +26,21 @@ import org.springframework.security.web.SecurityFilterChain;
 public class DevSecurityConfig {
 
     private final GoogleUserService googleUserService;
+    private final UserRepository userRepository;
+    private final RestAuthenticationEntryPoint restAuthenticationEntryPoint;
+    private final RestAccessDeniedHandler restAccessDeniedHandler;
 
     @Bean
-    SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+    SecurityFilterChain securityFilterChain(
+            HttpSecurity http,
+            @Value("${app.jwt.issuer}") String localIssuer) throws Exception {
         http
                 .cors(Customizer.withDefaults())
                 .csrf(csrf -> csrf.disable())
                 .headers(headers -> headers.frameOptions(frame -> frame.sameOrigin()))
+                .exceptionHandling(ex -> ex
+                        .authenticationEntryPoint(restAuthenticationEntryPoint)
+                        .accessDeniedHandler(restAccessDeniedHandler))
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(
                                 "/swagger-ui.html",
@@ -37,7 +48,7 @@ public class DevSecurityConfig {
                                 "/v3/api-docs/**",
                                 "/h2-console/**")
                         .permitAll()
-                        .requestMatchers("/auth/login", "/auth/forgot-password").permitAll()
+                        .requestMatchers("/auth/login", "/auth/refresh", "/auth/logout").permitAll()
                         .requestMatchers("/users/*/favorites/**").hasAnyRole("USER", "ADMIN")
                         .requestMatchers("/users/*/portfolio/**").hasAnyRole("USER", "ADMIN")
                         .requestMatchers("/users/**").hasRole("ADMIN")
@@ -45,7 +56,10 @@ public class DevSecurityConfig {
                 .formLogin(Customizer.withDefaults())
                 .httpBasic(Customizer.withDefaults())
                 .oauth2ResourceServer(oauth -> oauth.jwt(Customizer.withDefaults()))
-                .addFilterAfter(new GoogleUserSyncFilter(googleUserService), BearerTokenAuthenticationFilter.class);
+                .addFilterAfter(
+                        new GoogleUserSyncFilter(
+                                googleUserService, userRepository, restAuthenticationEntryPoint, localIssuer),
+                        BearerTokenAuthenticationFilter.class);
         return http.build();
     }
 

@@ -5,6 +5,8 @@ import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.ConstraintViolationException;
 import java.util.List;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -12,7 +14,9 @@ import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.core.AuthenticationException;
+import org.springframework.util.StringUtils;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -23,6 +27,8 @@ import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 @RestControllerAdvice
 public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
+
+    private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
 
     @ExceptionHandler(ResourceNotFoundException.class)
     public ResponseEntity<Object> handleResourceNotFound(
@@ -35,6 +41,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     public ResponseEntity<Object> handleConflict(
             ConflictException ex,
             HttpServletRequest request) {
+        log.warn("Conflito em {}: {}", request.getRequestURI(), ex.getMessage());
         return build(HttpStatus.CONFLICT, ex.getMessage(), request.getRequestURI());
     }
 
@@ -42,6 +49,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     public ResponseEntity<Object> handleAccessDenied(
             AccessDeniedException ex,
             HttpServletRequest request) {
+        log.warn("Acesso negado em {}: {}", request.getRequestURI(), ex.getMessage());
         return build(HttpStatus.FORBIDDEN, ex.getMessage(), request.getRequestURI());
     }
 
@@ -49,13 +57,18 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     public ResponseEntity<Object> handleAuthentication(
             AuthenticationException ex,
             HttpServletRequest request) {
-        return build(HttpStatus.UNAUTHORIZED, ex.getMessage(), request.getRequestURI());
+        log.warn("Falha de autenticação em {}: {}", request.getRequestURI(), ex.getMessage());
+        String message = ex instanceof BadCredentialsException
+                ? "Credenciais inválidas"
+                : "Falha na autenticação";
+        return build(HttpStatus.UNAUTHORIZED, message, request.getRequestURI());
     }
 
     @ExceptionHandler(DataIntegrityViolationException.class)
     public ResponseEntity<Object> handleDataIntegrityViolation(
             DataIntegrityViolationException ex,
             HttpServletRequest request) {
+        log.warn("Violação de integridade em {}", request.getRequestURI(), ex);
         return build(HttpStatus.CONFLICT,
                 "Conflito ao salvar os dados (registro duplicado ou inválido)", request.getRequestURI());
     }
@@ -81,6 +94,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     public ResponseEntity<Object> handleIllegalArgument(
             IllegalArgumentException ex,
             HttpServletRequest request) {
+        log.warn("Requisição inválida em {}: {}", request.getRequestURI(), ex.getMessage());
         return build(HttpStatus.BAD_REQUEST, ex.getMessage(), request.getRequestURI());
     }
 
@@ -88,6 +102,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     public ResponseEntity<Object> handleGeneric(
             Exception ex,
             HttpServletRequest request) {
+        log.error("Erro não tratado em {}", request.getRequestURI(), ex);
         return build(HttpStatus.INTERNAL_SERVER_ERROR, "Erro interno no servidor", request.getRequestURI());
     }
 
@@ -150,7 +165,13 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
                 return null;
             }
         }
-        String message = ex.getMessage() != null ? ex.getMessage() : reasonPhrase(statusCode);
+        String message;
+        if (statusCode.is5xxServerError()) {
+            log.error("Erro interno em {}", path(request), ex);
+            message = "Erro interno no servidor";
+        } else {
+            message = StringUtils.hasText(ex.getMessage()) ? ex.getMessage() : reasonPhrase(statusCode);
+        }
         ErrorResponse errorResponse = ErrorResponse.of(
                 statusCode.value(),
                 reasonPhrase(statusCode),

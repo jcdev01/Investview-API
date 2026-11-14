@@ -3,13 +3,12 @@ package jairo.investviewapi.controller;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jairo.investviewapi.dto.LoginRequest;
-import jairo.investviewapi.dto.PasswordResetRequest;
+import jairo.investviewapi.dto.RefreshTokenRequest;
 import jairo.investviewapi.dto.TokenResponse;
 import jairo.investviewapi.dto.UserResponse;
 import jairo.investviewapi.entity.User;
 import jairo.investviewapi.service.GoogleUserService;
 import jairo.investviewapi.service.TokenService;
-import jairo.investviewapi.service.UserService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
@@ -27,7 +26,6 @@ import org.springframework.web.bind.annotation.*;
 public class AuthController {
 
     private final AuthenticationManager authenticationManager;
-    private final UserService userService;
     private final GoogleUserService googleUserService;
     private final TokenService tokenService;
 
@@ -37,16 +35,21 @@ public class AuthController {
         Authentication authentication = authenticationManager.authenticate(
                 new UsernamePasswordAuthenticationToken(request.email(), request.password())
         );
-        return ResponseEntity.ok(tokenService.generate(authentication.getName()));
+        return ResponseEntity.ok(tokenService.issue(authentication.getName()));
     }
 
-    @Operation(summary = "Recupera/altera a senha informando o e-mail cadastrado")
-    @PostMapping("/forgot-password")
-    public ResponseEntity<Void> forgotPassword(@RequestBody @Valid PasswordResetRequest request) {
-        userService.resetPassword(request);
+    @Operation(summary = "Renova o token de acesso usando o refresh token")
+    @PostMapping("/refresh")
+    public ResponseEntity<TokenResponse> refresh(@RequestBody @Valid RefreshTokenRequest request) {
+        return ResponseEntity.ok(tokenService.refresh(request.refreshToken()));
+    }
+
+    @Operation(summary = "Revoga o refresh token (logout)")
+    @PostMapping("/logout")
+    public ResponseEntity<Void> logout(@RequestBody @Valid RefreshTokenRequest request) {
+        tokenService.logout(request.refreshToken());
         return ResponseEntity.noContent().build();
     }
-
 
     @Operation(summary = "Retorna o usuário autenticado a partir do token do Google")
     @GetMapping("/me")

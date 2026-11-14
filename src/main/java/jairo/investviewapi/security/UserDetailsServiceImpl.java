@@ -23,9 +23,14 @@ public class UserDetailsServiceImpl implements UserDetailsService {
                 .orElseThrow(() -> new UsernameNotFoundException(
                         "Usuário não encontrado com o e-mail: " + email));
 
+        String password = user.getPassword();
+        if (password == null || password.isBlank()) {
+            throw new UsernameNotFoundException("Login local indisponível para este usuário");
+        }
+
         return org.springframework.security.core.userdetails.User.builder()
                 .username(user.getEmail())
-                .password(user.getPassword() != null ? user.getPassword() : "")
+                .password(password)
                 .roles(user.getRole().name())
                 .build();
     }

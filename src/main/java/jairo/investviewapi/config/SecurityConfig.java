@@ -56,9 +56,10 @@ public class SecurityConfig {
             @Value("${app.oauth.google.issuer}") String googleIssuer,
             @Value("${app.oauth.google.client-id:}") String clientId,
             @Value("${app.jwt.secret}") String localSecret,
-            @Value("${app.jwt.issuer}") String localIssuer) {
+            @Value("${app.jwt.issuer}") String localIssuer,
+            @Value("${app.jwt.audience}") String localAudience) {
         JwtDecoder googleDecoder = googleJwtDecoder(jwkSetUri, googleIssuer, clientId);
-        JwtDecoder localDecoder = localJwtDecoder(localSecret, localIssuer);
+        JwtDecoder localDecoder = localJwtDecoder(localSecret, localIssuer, localAudience);
         return token -> localIssuer.equals(issuerOf(token))
                 ? localDecoder.decode(token)
                 : googleDecoder.decode(token);
@@ -82,11 +83,23 @@ public class SecurityConfig {
         return decoder;
     }
 
-    private static JwtDecoder localJwtDecoder(String secret, String issuer) {
+    private static JwtDecoder localJwtDecoder(String secret, String issuer, String audience) {
         NimbusJwtDecoder decoder = NimbusJwtDecoder.withSecretKey(localSecretKey(secret))
                 .macAlgorithm(MacAlgorithm.HS256)
                 .build();
-        decoder.setJwtValidator(JwtValidators.createDefaultWithIssuer(issuer));
+
+        List<OAuth2TokenValidator<Jwt>> validators = new ArrayList<>();
+        validators.add(JwtValidators.createDefaultWithIssuer(issuer));
+        validators.add(jwt -> {
+            List<String> audiences = jwt.getAudience();
+            if (audiences != null && audiences.contains(audience)) {
+                return OAuth2TokenValidatorResult.success();
+            }
+            return OAuth2TokenValidatorResult.failure(
+                    new OAuth2Error("invalid_token", "Token não destinado a esta aplicação", null));
+        });
+
+        decoder.setJwtValidator(new DelegatingOAuth2TokenValidator<>(validators));
         return decoder;
     }
 
