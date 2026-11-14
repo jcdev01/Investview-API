@@ -72,6 +72,7 @@ Variáveis esperadas (algumas com default de dev/test; não usar defaults em pro
 | `REDIS_HOST`            | host do Redis                                    |
 | `REDIS_PORT`            | porta do Redis                                   |
 | `REDIS_PASSWORD`        | senha do Redis (usada pelo compose e pela API)   |
+| `REDIS_URL`             | URL de conexão TLS do Redis Upstash no perfil `prod` (`rediss://default:<token>@<host>:6379`) |
 | `APP_SECURITY_USERNAME` | usuário do login de dev                          |
 | `APP_SECURITY_PASSWORD` | senha do login de dev                            |
 | `APP_SECURITY_ADMIN_EMAILS` | emails de admins separados por vírgula        |
@@ -232,24 +233,32 @@ Pronto:
 - [x] Corrigido o `StackOverflowError` no `/auth/login`: o bean `AuthenticationManager` usava `AuthenticationConfiguration.getAuthenticationManager()` e, como há dois `UserDetailsService` (`UserDetailsServiceImpl` + `InMemoryUserDetailsManager`), caía num bean lazy autorreferente. Agora o manager é um `ProviderManager` construído com um `DaoAuthenticationProvider` por `UserDetailsService` existente.
 - [x] **Exceptions melhoradas e contrato de erro unificado (2026-11-14):** criados `RestAuthenticationEntryPoint` (401) e `RestAccessDeniedHandler` (403) para o filter chain responder `ErrorResponse` (antes devolvia HTML/basic); ambos serializam com o `ObjectMapper` do Jackson 3 (`tools.jackson.databind`) e foram ligados via `.exceptionHandling(...)` em `DevSecurityConfig` e `ProdSecurityConfig`. `GlobalExceptionHandler` ganhou logger SLF4J: `handleGeneric` registra `log.error` com stack trace; `AuthenticationException` loga warn e retorna "Credenciais inválidas" para `BadCredentialsException`; `handleExceptionInternal` não vaza mensagem em 5xx. Novo `ErrorResponseContractTest` com 4 testes (401/403/400/404). Suíte completa com **40 testes** passando.
 - [x] **Riscos críticos do JWT local resolvidos (2026-11-14):** (1) token local de usuário excluído agora retorna 401 — o `GoogleUserSyncFilter` usa `iss` para distinguir local de Google e, no caso local, apenas busca o usuário no banco (sem JIT/recriação); Google continua com provisionamento JIT; (2) login local de conta sem senha (usuário só-Google) retorna 401 sem cair no `BCrypt`; (3) JWT local ganhou claim `aud` (`app.jwt.audience`/`APP_JWT_AUDIENCE`, default `investview-api`) e o decoder local valida audience. Tokens locais antigos (sem `aud`) passam a ser rejeitados. `LocalLoginTest` com 6 testes; suíte completa com **43 testes** passando.
-- [x] **Swagger desabilitado no profile `prod` (2026-11-14):** propriedades do SpringDoc desligadas em `application-prod.properties` e `permitAll` removido do `ProdSecurityConfig`. O deploy temporário em `test` continua com Swagger habilitado (útil para testar com o front).
+- [x] **Swagger desabilitado no profile `prod` (2026-11-14):** propriedades do SpringDoc desligadas em `application-prod.properties` e `permitAll` removido do `ProdSecurityConfig`.
 - [x] **Access + refresh tokens (2026-11-14):** `POST /auth/login` agora devolve `{token, tokenType, expiresIn, refreshToken, refreshExpiresIn}`. Criados `POST /auth/refresh` (consome o refresh e emite novo par, com rotação — o antigo é invalidado) e `POST /auth/logout` (revoga o refresh, 204). Refresh é opaco (32 bytes aleatórios), só o hash SHA-256 vai para o storage. Storage: Redis (`StringRedisTemplate`, TTL nativo, `getAndDelete` atômico) por padrão; em `test`, in-memory (`app.refresh-token.store=memory`), configurável por `APP_REFRESH_TOKEN_STORE`. Refresh de usuário excluído retorna 401. `LocalLoginTest` com 11 testes; suíte completa com **48 testes** passando.
+- [x] **Migração para Neon (Postgres) e Upstash (Redis) em `prod` (2026-11-14):**
+  - `.env` atualizado com `SPRING_PROFILES_ACTIVE=prod`, `DB_URL` apontando para o Neon com `sslmode=require&channelBinding=require&prepareThreshold=0`, e `REDIS_URL` apontando para o Upstash (`rediss://`).
+  - `application.properties` com defaults seguros `REDIS_HOST=localhost` e `REDIS_PORT=6379`.
+  - `application-prod.properties` configurado com `spring.data.redis.url=${REDIS_URL}`.
+  - `Dockerfile` atualizado com `ENV SPRING_PROFILES_ACTIVE=prod`.
+  - Testes isolados com `@ActiveProfiles("test")` em todos os 8 arquivos de testes que faltavam; 49 testes passando sem tocar no Neon/Upstash.
+  - Conexão HikariPool e TLS Upstash validados em execução local no perfil `prod`.
+  - CORS/preflight validado para `https://testeapi-weld.vercel.app` e `https://investview-d4861.web.app`.
+  - `README.md` e `docs/ONBOARDING.md` atualizados.
 
 Pendente:
 
 - [ ] **JWT local**: access + refresh implementados em 2026-11-14 (rotação, logout/revogação e storage Redis). Resta avaliar rotação de `APP_JWT_SECRET` (múltiplos segredos/`kid`) e rate limiting em `/auth/login` e `/auth/refresh`.
-- [ ] Avaliar/eliminar o aviso `Found 2 UserDetailsService beans ...` (inofensivo: o manager foi construído explicitamente, mas o auto-config do Spring Security avisa). Opções: remover o `InMemoryUserDetailsManager` de dev ou unificar a estratégia de usuários.
-- [ ] **`Dockerfile` com `SPRING_PROFILES_ACTIVE=test`** (H2 em memória, H2 console exposto, formLogin/httpBasic e admin in-memory) — **decisão (2026-11-14):** manter `test` até o projeto estar completo. O usuário fará um **deploy temporário com `test`** para testar a API junto com o front; migrar para `prod` só depois.
-- [x] **Swagger desabilitado em prod (2026-11-14):** `springdoc.api-docs.enabled=false` e `springdoc.swagger-ui.enabled=false` em `application-prod.properties`; removido o `permitAll` de Swagger do `ProdSecurityConfig`. **Atenção:** enquanto o deploy usar o profile `test` (decisão temporária), o Swagger continua habilitado.
-- [x] **Redis em uso (2026-11-14)**: `RedisRefreshTokenStore` persiste os refresh tokens (hash SHA-256 com TTL e `getAndDelete` atômico). Validado contra um Redis real do `docker-compose` com `RedisRefreshTokenStoreIntegrationTest` (login → refresh/rotação → logout). Fora de `test`, o Redis é obrigatório; no profile `test` o default é in-memory.
-- [x] **Redis com senha (2026-11-14):** `REDIS_PASSWORD` (gerada no `.env`, 64 hex) usada no `--requirepass` do compose e em `spring.data.redis.password`; healthcheck do container usa `REDISCLI_AUTH`. Validado: sem senha → `NOAUTH`, senha errada → `WRONGPASS`, senha correta → OK, e o teste de integração do refresh continua passando (49 testes).
+- [ ] Avaliar/eliminar o aviso `Found 2 UserDetailsService beans ...` (inofensivo: no profile `prod` não ocorre; no `!prod` o manager foi construído explicitamente). Opções: remover o `InMemoryUserDetailsManager` de dev ou unificar a estratégia de usuários.
+- [x] **`Dockerfile` com `SPRING_PROFILES_ACTIVE=prod` (2026-11-14):** migrado de `test` para `prod` conforme planejado para deploy de produção com Neon e Upstash.
+- [x] **Redis em uso (2026-11-14)**: `RedisRefreshTokenStore` persiste os refresh tokens (hash SHA-256 com TTL e `getAndDelete` atômico). Em `prod`, conecta ao Upstash via `REDIS_URL` com TLS. No profile `test`, roda in-memory ou contra Redis local.
+- [x] **Redis com senha (2026-11-14):** `REDIS_PASSWORD` usada no compose local e `REDIS_URL` com token no Upstash em produção.
 - [ ] **`/auth/me` provisiona o usuário duas vezes** (o `GoogleUserSyncFilter` já provisiona antes); reaproveitar o atributo `currentUser` (hoje setado e nunca lido) ou remover a duplicação.
 - [ ] **Tratamento de erros**: melhorias concluídas em 2026-11-14 (logging + 401/403 no contrato). Resta revisar logs de encoding no console Windows (acentos aparecem corrompidos na saída do Maven; não afeta o corpo JSON).
 - [ ] **Normalização de e-mail** (trim/lowercase) em criação, login e provisionamento Google, para evitar contas duplicadas e falhas por caixa.
-- [x] **CORS** (resolvido 2026-11-14): `APP_CORS_ALLOWED_ORIGINS` já libera a porta do Vite e o front principal no `.env`; sem pendência.
+- [x] **CORS** (validado 2026-11-14): `APP_CORS_ALLOWED_ORIGINS` cobre Vite local, Vercel e Firebase; preflight testado e aprovado com HTTP 200.
 - [ ] **Concorrência na carteira**: `getOrCreatePortfolio` e `addItem` fazem check-then-act (corrida pode gerar 409/500); considerar upsert/tratamento de conflito.
 - [ ] **Exclusão de usuário**: `User` não mapeia `Portfolio`; a remoção depende do cascade do banco (`@OnDelete`) — validar/testar exclusão de usuário com carteira.
-- [ ] Atualizar docs desatualizados: rota antiga do grafo (`/graph/assets/{type}/{symbol}/neighbors`), `README.md` e `ONBOARDING.md`.
+- [x] Atualizar docs desatualizados: `README.md` e `ONBOARDING.md` atualizados em 2026-11-14 com Neon/Upstash, REDIS_URL e Dockerfile em `prod`. Rota antiga do grafo em docs históricos permanece como registro.
 - [ ] Cache do grafo no Redis (hoje o grafo é recalculado em memória a cada request)
 - [ ] Entidade `Favorite` evoluir com campos de negócio (se necessário)
 - [x] **Migrations** (decidido 2026-11-14): não usar Flyway/Liquibase; o schema continua com `ddl-auto=update`.
@@ -387,13 +396,14 @@ Pendente:
   auto-config é Jackson 3 (`tools.jackson.databind.ObjectMapper`); o Jackson 2
   (`com.fasterxml`) só existe transitivamente via SpringDoc e **não** é bean —
   injetar `com.fasterxml...ObjectMapper` causa falha de contexto.
-- **Decisões de deploy (2026-11-14, preferência do usuário):** o `Dockerfile`
-  continua com `SPRING_PROFILES_ACTIVE=test` até o projeto estar completo; haverá um
-  **deploy temporário com `test`** para testar a API junto com o front; Swagger fica
-  **desabilitado no profile `prod`** (propriedades do SpringDoc + remoção do
-  `permitAll`), mas continua ativo no `test`; CORS já está configurado no `.env`
-  (Vite + front principal); **não** serão usadas migrations (Flyway/Liquibase) —
-  schema via `ddl-auto=update`.
+- **Decisões de deploy e infraestrutura em nuvem (2026-11-14):**
+  - O perfil de produção (`prod`) foi ativado para uso com **Neon (PostgreSQL)** e **Upstash (Redis)**.
+  - **Neon (Postgres):** conectado via `DB_URL` com `sslmode=require&channelBinding=require&prepareThreshold=0` no host pooler (validado localmente com sucesso). O schema segue gerenciado via `ddl-auto=update` (sem migrations Flyway/Liquibase).
+  - **Upstash (Redis):** configurado exclusivamente no perfil `prod` através de `spring.data.redis.url=${REDIS_URL}` com protocolo `rediss://` (TLS habilitado nativamente). Em dev/test, `application.properties` mantém fallbacks locais seguros (`REDIS_HOST=localhost`, `REDIS_PORT=6379`).
+  - **Isolamento de testes:** todos os 9 arquivos de testes declaram `@ActiveProfiles("test")`, rodando contra H2 em memória e Redis local/mock, sem tocar nos serviços de produção (Neon/Upstash).
+  - **Dockerfile:** `ENV SPRING_PROFILES_ACTIVE=prod` definido como padrão na imagem de container final.
+  - **Swagger desabilitado em `prod`:** desabilitado via propriedades e rotas fechadas no `ProdSecurityConfig`.
+  - **CORS:** `APP_CORS_ALLOWED_ORIGINS` configurado para as origens locais e fronts em produção (`https://testeapi-weld.vercel.app`, `https://investview-d4861.web.app`), validado via requisições de preflight (HTTP 200).
 - **Autenticação com Google (Resource Server):** adotado OAuth2 Resource Server com
   JWT (o front faz login no Google e envia `Authorization: Bearer <id_token>`).
   A API não usa sessão/cookie em produção (`SessionCreationPolicy.STATELESS`).
@@ -620,6 +630,20 @@ Pendente:
   `spring.data.redis.password=${REDIS_PASSWORD:}`. Validado sem auth → `NOAUTH`,
   senha errada → `WRONGPASS`, correta → OK; a suíte segue com **49 testes**
   passando.
+- **Transição para produção com Neon (Postgres) e Upstash (Redis) (2026-11-14):**
+  - Executado plano de ação aprovado pelo usuário.
+  - `.env` atualizado com `SPRING_PROFILES_ACTIVE=prod`, Neon JDBC com SSL/channelBinding/prepareThreshold=0, Upstash com `rediss://` e CORS para Vercel e Firebase.
+  - `application.properties`: adicionados defaults seguros `REDIS_HOST=localhost` e `REDIS_PORT=6379`.
+  - `application-prod.properties`: adicionada configuração `spring.data.redis.url=${REDIS_URL}`.
+  - `Dockerfile`: atualizado para `ENV SPRING_PROFILES_ACTIVE=prod`.
+  - Adicionado `@ActiveProfiles("test")` nos 8 arquivos de testes que faltavam (`InvestviewApiApplicationTests`, `AuthControllerTest`, `OwnerAuthorizationTest`, `PortfolioControllerTest`, `LocalLoginTest`, `ErrorResponseContractTest`, `GraphControllerTest`, `GoogleUserServiceConcurrencyTest`), totalizando 9/9 classes de testes isoladas.
+  - Execução da suíte completa via `cmd.exe /c mvnw.cmd test`: **49 testes passando**.
+  - Validação da aplicação local rodando em profile `prod`:
+    - HikariPool conectou ao pooler do Neon com `channelBinding=require` sem necessidade de fallback.
+    - JPA inicializou com `ddl-auto=update` no Neon.
+    - Upstash Redis validado via chamada de refresh token em `/auth/refresh` com TLS (`rediss://`), confirmando o consumo sem erro de conexão/TLS.
+    - CORS preflight testado e aprovado com HTTP 200 para `https://testeapi-weld.vercel.app` e `https://investview-d4861.web.app`.
+  - Atualizados `README.md` e `docs/ONBOARDING.md`. Checklist do SnapDeploy gerada.
 
 ### 2026-11-12
 - **`.env` local atualizado** (a pedido): adicionados `APP_JWT_SECRET` (gerado
@@ -1089,3 +1113,7 @@ Pendente:
     `APP_JWT_SECRET` (múltiplos segredos/`kid`), rate limiting em `/auth/login` e
     `/auth/refresh`, e as pendências funcionais (normalização de e-mail,
     concorrência na carteira, aviso de 2 `UserDetailsService`).
+14. Migração para Neon (Postgres) e Upstash (Redis): **concluída em 2026-11-14** (defaults
+    locais seguros, `spring.data.redis.url`, Dockerfile com `prod`, testes isolados com
+    `@ActiveProfiles("test")`, HikariPool no pooler com SSL e TLS Upstash validados). Próximo:
+    revisar diff, commit/push, configurar SnapDeploy e login do primeiro admin pelo Google.

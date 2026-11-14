@@ -7,21 +7,21 @@ API REST para gestão de investimentos, construída com Java 25 e Spring Boot 4.
 - Java 25
 - Spring Boot 4.1.2 (Maven)
 - Spring Web MVC (REST)
-- Spring Data JPA (PostgreSQL)
-- Spring Data Redis
-- Spring Security + OAuth2 Client
+- Spring Data JPA (PostgreSQL / H2 em testes)
+- Spring Data Redis (Upstash em produção / Redis 7 local)
+- Spring Security + OAuth2 Resource Server (Google JWT + JWT local HMAC-SHA256)
 - Bean Validation
-- SpringDoc OpenAPI (Swagger UI)
+- SpringDoc OpenAPI (Swagger UI disponível em dev/test)
 - Lombok
 
-## Pré-requisitos
+## Perfis de Execução
 
-- JDK 25
-- Docker e Docker Compose
+- **`test` (padrão para testes e desenvolvimento rápido):** banco de dados H2 em memória (`jdbc:h2:mem:investview`), console H2 em `/h2-console`, Swagger habilitado e refresh token store em memória (`memory`).
+- **`prod` (produção):** PostgreSQL externo (ex.: Neon via `DB_URL`), Redis externo com TLS (ex.: Upstash via `REDIS_URL`), Swagger desabilitado e refresh token store no Redis (`redis`).
 
-## Infraestrutura local
+## Infraestrutura Local
 
-O projeto inclui um `docker-compose.yml` com PostgreSQL 17 e Redis 7.
+O projeto inclui um `docker-compose.yml` com PostgreSQL 17 e Redis 7 com autenticação para desenvolvimento local:
 
 ```bash
 docker compose up -d
@@ -29,16 +29,14 @@ docker compose up -d
 
 Serviços expostos:
 
-| Serviço    | Porta | Credenciais padrão                  |
-| ---------- | ----- | ----------------------------------- |
+| Serviço    | Porta | Credenciais / Autenticação |
+| ---------- | ----- | -------------------------- |
 | PostgreSQL | 5432  | db `investview`, user/senha `investview` |
-| Redis      | 6379  | sem autenticação                    |
+| Redis      | 6379  | protegido por senha (`REDIS_PASSWORD` no `.env`) |
 
-As credenciais podem ser sobrescritas por variáveis de ambiente
-(`POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `REDIS_*`).
 Para encerrar: `docker compose down` (use `-v` para remover os volumes).
 
-## Como rodar
+## Como Rodar
 
 ```bash
 ./mvnw spring-boot:run
@@ -46,26 +44,14 @@ Para encerrar: `docker compose down` (use `-v` para remover os volumes).
 
 A aplicação sobe em `http://localhost:8080`.
 
-A conexão com banco e Redis é configurada em
-`src/main/resources/application.properties` e pode ser sobrescrita por
-variáveis de ambiente (`DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `REDIS_HOST`,
-`REDIS_PORT`, `REDIS_PASSWORD`).
+As configurações sensíveis ficam no arquivo `.env` (ignorado pelo Git), lido automaticamente via `spring.config.import=optional:file:.env[.properties]`.
 
 ## Documentação da API
 
-- Swagger UI: http://localhost:8080/swagger-ui.html
+- Swagger UI: http://localhost:8080/swagger-ui.html (apenas no profile `test`/dev)
 - OpenAPI JSON: http://localhost:8080/v3/api-docs
 
-As rotas do Swagger são públicas. As demais exigem autenticação.
-
-Credenciais de desenvolvimento (via form login ou HTTP Basic):
-
-- **Usuário:** `admin`
-- **Senha:** `admin`
-
-Podem ser alteradas por `APP_SECURITY_USERNAME` / `APP_SECURITY_PASSWORD`.
-Essas credenciais fixas são apenas para desenvolvimento e devem ser
-substituídas antes de produção.
+No perfil `prod`, o Swagger e o console H2 ficam desabilitados por segurança.
 
 ## Testes
 
@@ -73,23 +59,18 @@ substituídas antes de produção.
 ./mvnw test
 ```
 
-Os testes sobem o contexto Spring e exigem o PostgreSQL em execução
-(`docker compose up -d`).
-
-## Estrutura do projeto
-
-```
-src/main/java/jairo/investviewapi/
-├── InvestviewApiApplication.java
-└── config/SecurityConfig.java
-src/main/resources/application.properties
-src/test/java/jairo/investviewapi/
-docker-compose.yml
-docs/AI_CONTEXT.md
+No Windows/WSL:
+```cmd
+cmd.exe /c mvnw.cmd test
 ```
 
-## Build
+Todos os testes utilizam `@ActiveProfiles("test")` com H2 em memória, garantindo isolamento total em relação ao ambiente de produção (Neon/Upstash).
 
+## Build e Docker
+
+Build do jar:
 ```bash
 ./mvnw package
 ```
+
+A imagem Docker oficial (`Dockerfile`) utiliza build multi-stage e runtime com `SPRING_PROFILES_ACTIVE=prod`.
